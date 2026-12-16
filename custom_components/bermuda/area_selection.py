@@ -2196,22 +2196,34 @@ class AreaSelectionHandler:
             tests.reason = f"REJECT - score too low ({effective_match_score:.2f} < {effective_threshold:.2f})"
             return False
 
-        # Find the advert corresponding to the best area
-        best_advert: BermudaAdvert | None = None
-        for advert in device.adverts.values():
-            if advert.area_id == best_area_id:
-                best_advert = advert
-                break
+        # Find the freshest in-window advert for the best area. Metadevices (FMDN, IRK) keep
+        # adverts from a rotated-away source MAC until it is pruned, and those can come first
+        # in device.adverts. Applying such a stale advert makes apply_scanner_selection clear
+        # the area, the next cycle fast-acquires it again, and the area flaps every cycle.
+        fresh_adverts = [
+            advert
+            for advert in device.adverts.values()
+            if advert.stamp is not None and nowstamp - advert.stamp < EVIDENCE_WINDOW_SECONDS
+        ]
+        best_advert: BermudaAdvert | None = max(
+            (advert for advert in fresh_adverts if advert.area_id == best_area_id),
+            key=lambda advert: advert.stamp,
+            default=None,
+        )
 
         if best_advert is None:
             # No current advert for the matched area - check if we can use any
             # advert with a scanner in that area
-            for advert in device.adverts.values():
-                if advert.scanner_device is not None:
-                    scanner_area = getattr(advert.scanner_device, "area_id", None)
-                    if scanner_area == best_area_id:
-                        best_advert = advert
-                        break
+            best_advert = max(
+                (
+                    advert
+                    for advert in fresh_adverts
+                    if advert.scanner_device is not None
+                    and getattr(advert.scanner_device, "area_id", None) == best_area_id
+                ),
+                key=lambda advert: advert.stamp,
+                default=None,
+            )
 
         scanner_less_room = False
         if best_advert is None:
