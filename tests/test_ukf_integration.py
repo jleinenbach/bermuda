@@ -376,6 +376,37 @@ class TestUKFIntegration:
         assert ukf.last_anchor_score >= 0.3
         assert device.area_tests.ukf_anchor_score == ukf.last_anchor_score  # type: ignore[attr-defined]
 
+    def test_refresh_area_by_ukf_applies_fresh_advert_over_stale_rotated_mac(self, mock_monotonic_time: None) -> None:
+        """A stale advert from a rotated source MAC must not be applied for the UKF winner.
+
+        FMDN metadevices keep the previous MAC's adverts until it is pruned. When that stale
+        advert comes first in ``device.adverts``, picking it made apply_scanner_selection clear
+        the area on one cycle and fast-acquire it again on the next (1 s area/unknown flapping).
+        """
+        coordinator = create_coordinator_mock()
+        device = FakeDevice("fmdn:tag", "Rotating Tag")
+
+        scanner1 = FakeScanner("SC:AN:NE:R1:00:01", "Scanner1", "kitchen")
+        scanner2 = FakeScanner("SC:AN:NE:R2:00:02", "Scanner2", "living")
+        stale = FakeAdvert(scanner1.address, -97.0, 1.0, "kitchen", scanner1)  # old MAC, far outside window
+        fresh = FakeAdvert(scanner1.address, -65.0, TEST_BASE_TIME, "kitchen", scanner1)
+        device.adverts["old-mac|scanner1"] = stale  # insertion order: the stale advert comes first
+        device.adverts["new-mac|scanner1"] = fresh
+        device.adverts["new-mac|scanner2"] = FakeAdvert(scanner2.address, -75.0, TEST_BASE_TIME, "living", scanner2)
+
+        kitchen_profile = AreaProfile(area_id="kitchen")
+        for _ in range(50):
+            kitchen_profile.update_button(
+                primary_rssi=-65.0,
+                other_readings={scanner2.address: -75.0},
+                primary_scanner_addr=scanner1.address,
+            )
+        coordinator.correlations[device.address] = {"kitchen": kitchen_profile}
+
+        assert coordinator.area_selection._refresh_area_by_ukf(device) is True  # type: ignore[arg-type]
+        assert device.area_id == "kitchen"
+        assert device.area_advert is fresh
+
     def test_ukf_option_default_enabled(self) -> None:
         """Test that UKF is enabled by default."""
         coordinator = create_coordinator_mock()
